@@ -194,27 +194,36 @@ class GeniusApiParser(LyricsWebsiteParser):
     def api_headers(self):
         return {
             "X-RapidAPI-Key": genius_key,
-            "X-RapidAPI-Host": "genius-song-lyrics1.p.rapidapi.com"
+            "X-RapidAPI-Host": "genius22.p.rapidapi.com"
         }
 
     def search_api(self, query) -> list:
         """
         Returns list of matching song ids
         """
-        endpoint = "https://genius-song-lyrics1.p.rapidapi.com/search/"
-        params = {'q': query}
+        endpoint = "https://genius22.p.rapidapi.com/api/genius/v1/search/songs"
+        params = {'query': query}
         res = requests.get(endpoint, params=params, headers=self.api_headers)
-        return [hit['result']['id'] for hit in res.json()['hits']]
+        # A search with no matches answers 404, which returns an empty list instead of failing
+        if res.status_code == 404:
+            return []
+        # Skip translations into languages other than Hebrew, so they don't take the place of the song's own lyrics.
+        # Genius posts them under artists named "Genius <language> ...".
+        return [result['song_id'] for result in res.json()['results']
+                if not result['primary_artist']['name'].startswith('Genius ')
+                or 'Hebrew' in result['primary_artist']['name']]
 
     def lyric_api(self, song_id) -> dict:
-        endpoint = "https://genius-song-lyrics1.p.rapidapi.com/song/lyrics/"
-        params = {'id': song_id, 'text_format': 'plain'}
+        endpoint = "https://genius22.p.rapidapi.com/api/genius/v1/song/lyrics"
+        params = {'song_id': song_id}
         res = requests.get(endpoint, params=params, headers=self.api_headers)
-        return res.json()['lyrics']
+        return res.json()
 
     def get_lyrics(self, song_name: str, author: str) -> Iterable[LyricsResult]:
         search_query = f"{author} {song_name}"
-        song_ids = self.search_api(search_query)
+        # The search only matches words in song titles and artist names, so a musical name that appears in neither
+        # finds nothing; the song name alone then usually finds it
+        song_ids = self.search_api(search_query) or self.search_api(song_name)
         for song_id in song_ids:
             try:
                 res = self.lyric_api(song_id)
@@ -223,10 +232,10 @@ class GeniusApiParser(LyricsWebsiteParser):
                 continue
 
             try:
-                lyrics = res['lyrics']['body']['plain']
-                title = res['tracking_data']['title']
-                album = res['tracking_data']['primary_album'] or res['tracking_data']['primary_artist']
-                url = "https://" + self.SITE + res['path']
+                lyrics = res['lyrics']
+                title = res['title']
+                album = res['artist_names']
+                url = res['url']
             except Exception:
                 logger.exception(f"Exception when extracting API lyrics data for song {song_id}")
                 continue
