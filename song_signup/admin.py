@@ -213,6 +213,12 @@ class CustomLyricsAdminMixin:
     Only a save that changes the custom lyrics box does any of this. Clicking a tick in the song list never does, since
     those ticks are saved without the box.
     """
+    def get_fields(self, request, obj=None):
+        # The custom lyrics box goes right under the performance time on the edit page
+        fields = [field for field in super().get_fields(request, obj) if field != 'custom_lyrics']
+        fields.insert(fields.index('performance_time') + 1, 'custom_lyrics')
+        return fields
+
     def formfield_for_dbfield(self, db_field, request, **kwargs):
         if db_field.name == 'custom_lyrics':
             kwargs['widget'] = CustomLyricsWidget

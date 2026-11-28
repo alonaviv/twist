@@ -2255,6 +2255,8 @@ class TestCustomLyricsAdmin(TestCase):
 
     def test_edit_page_has_the_buttons(self):
         response = self.client.get(self.change_url(self.song))
+        fields = list(response.context['adminform'].form.fields)
+        self.assertEqual(fields[fields.index('performance_time') + 1], 'custom_lyrics')
         self.assertContains(response, f'name="_save" value="{SAVE_CUSTOM_LYRICS}"')
         self.assertContains(response, f'name="_continue" value="{CLEAR_CUSTOM_LYRICS}" '
                                       f'onclick="this.form.elements[\'custom_lyrics\'].value = \'\';"')
