@@ -351,10 +351,11 @@ def _sort_lyrics(song: SongRequest | GroupSongRequest):
     Otherwise, tried a few algorithms here but this relatively simple one worked best:
 
     1) If default is selected order first
-    2) Songs with exact name matches
-    3) Songs with left matches (input song name is included in full song name)
-    4) Songs with right matches (full song name is included in input song name)
-    5) Everything else
+    2) Genius's first result
+    3) Songs with exact name matches
+    4) Songs with left matches (input song name is included in full song name)
+    5) Songs with right matches (full song name is included in input song name)
+    6) Everything else
 
     Within each group just order by ID for consistency.
     """
@@ -373,6 +374,10 @@ def _sort_lyrics(song: SongRequest | GroupSongRequest):
     default = [lyric for lyric in lyrics if lyric.default]
     lyrics = [lyric for lyric in lyrics if lyric not in default]
 
+    # The lowest ID is Genius's first result, since the parser saves its results in order
+    first_genius_result = [lyric for lyric in lyrics if lyric.url and 'genius.com' in lyric.url][:1]
+    lyrics = [lyric for lyric in lyrics if lyric not in first_genius_result]
+
     exact_matches = [lyric for lyric in lyrics if song.song_name.lower() == lyric.song_name.lower()]
     lyrics = [lyric for lyric in lyrics if lyric not in exact_matches]
 
@@ -382,7 +387,7 @@ def _sort_lyrics(song: SongRequest | GroupSongRequest):
     right_matches = [lyric for lyric in lyrics if lyric.song_name.lower() in song.song_name.lower()]
     lyrics = [lyric for lyric in lyrics if lyric not in right_matches]
 
-    return default + exact_matches + left_matches + right_matches + lyrics
+    return default + first_genius_result + exact_matches + left_matches + right_matches + lyrics
 
 
 @superuser_required('login')

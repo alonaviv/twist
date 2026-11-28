@@ -13,6 +13,7 @@ import glob
 import os
 import filecmp
 from song_signup.admin import SAVE_CUSTOM_LYRICS, CLEAR_CUSTOM_LYRICS
+from song_signup.tasks import GeniusApiParser, GeniusExaParser, LyricsResult, get_lyrics_for_provider
 from song_signup.views import _get_current_song, _sort_lyrics
 
 
@@ -2130,6 +2131,45 @@ class TestHelpers(TestCase):
         song.custom_lyrics = ''
         song.save()
         self.assertEqual(_sort_lyrics(song), [chosen, not_chosen])
+
+    def test_sort_lyrics_genius_first(self):
+        create_singers(1)
+        [song] = add_songs_to_singers(1, 1)
+        exact = SongLyrics.objects.create(song_name=song.song_name, artist_name=song.musical, lyrics="Exact",
+                                          url="https://www.allmusicals.com/lyrics/x.htm", song_request=song)
+        genius_1 = SongLyrics.objects.create(song_name="Other", artist_name=song.musical, lyrics="Genius 1",
+                                             url="https://genius.com/first-lyrics", song_request=song)
+        genius_2 = SongLyrics.objects.create(song_name="Other", artist_name=song.musical, lyrics="Genius 2",
+                                             url="https://genius.com/second-lyrics", song_request=song)
+        no_url = SongLyrics.objects.create(song_name="Other", artist_name=song.musical, lyrics="No URL",
+                                           song_request=song)
+        # Genius's first result goes above the exact match, its other results keep their usual place
+        self.assertEqual(_sort_lyrics(song), [genius_1, exact, genius_2, no_url])
+
+        # A chosen default still comes first
+        no_url.default = True
+        no_url.save()
+        self.assertEqual(_sort_lyrics(song), [no_url, genius_1, exact, genius_2])
+
+    def test_sort_lyrics_two_genius_sources_same_songs(self):
+        create_singers(1)
+        [song] = add_songs_to_singers(1, 1)
+        exact = SongLyrics.objects.create(song_name=song.song_name, artist_name=song.musical, lyrics="Exact",
+                                          url="https://www.allmusicals.com/lyrics/x.htm", song_request=song)
+        # Both Genius parsers find the same two Genius songs, and save them through the real task
+        same_results = [LyricsResult(lyrics="Genius 1", title="Other", artist=song.musical,
+                                     url="https://genius.com/first-lyrics"),
+                        LyricsResult(lyrics="Genius 2", title="Other", artist=song.musical,
+                                     url="https://genius.com/second-lyrics")]
+        with patch.object(GeniusApiParser, 'get_lyrics', return_value=same_results), \
+                patch.object(GeniusExaParser, 'get_lyrics', return_value=same_results):
+            get_lyrics_for_provider('GeniusApiParser', song.id, None)
+            get_lyrics_for_provider('GeniusExaParser', song.id, None)
+
+        api_1, api_2, exa_1, exa_2 = song.lyrics.exclude(id=exact.id).order_by('id')
+        self.assertEqual(api_1.url, exa_1.url)
+        # The first Genius lyric saved goes on top, its copy from the other source sorts like any other lyric
+        self.assertEqual(_sort_lyrics(song), [api_1, exact, api_2, exa_1, exa_2])
 
     def test_lyrics_pages_with_custom_lyrics(self):
         user = login_singer(self)
