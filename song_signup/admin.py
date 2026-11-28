@@ -664,6 +664,14 @@ class TriviaResponseAdmin(admin.ModelAdmin):
 class CelebrationAdmin(admin.ModelAdmin):
     list_display = ['order_id', 'event_date', 'customer_name', 'phone_number', 'celebrating']
 
+    def get_queryset(self, request):
+        # Only the current event's celebrations; reset_db keeps every event's rows
+        return super().get_queryset(request).filter(event_sku=config.EVENT_SKU)
+
+    def get_changeform_initial_data(self, request):
+        return {'order_id': 0, 'event_sku': config.EVENT_SKU, 'event_date': config.PEOPLES_CHOICE_EVENT_DATE,
+                **super().get_changeform_initial_data(request)}
+
 
 class TextsOnlyFilter(admin.SimpleListFilter):
     title = 'Type'

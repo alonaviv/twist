@@ -1,12 +1,13 @@
 from django.core.management.base import BaseCommand, CommandError
 from constance import config
 
-from song_signup.models import (SongRequest, Singer, CurrentGroupSong, GroupSongRequest, Celebration,
+from song_signup.models import (SongRequest, Singer, CurrentGroupSong, GroupSongRequest,
                                 FilmingOptOut)
 
 
 class Command(BaseCommand):
     help = ('Removes all non superusers and all song requests from the database. '
+            "Celebrations stay; the admin shows the current event's. "
             'People who asked not to be filmed are recorded in FilmingOptOut first. '
             "Refuses to run if PEOPLES_CHOICE_EVENT_DATE isn't set.")
 
@@ -27,7 +28,6 @@ class Command(BaseCommand):
         CurrentGroupSong.objects.all().delete()
         GroupSongRequest.objects.filter(type='USER').delete()
         GroupSongRequest.objects.update(suggested_by='-', performance_time=None)
-        Celebration.objects.all().delete()
 
     def _record_filming_opt_outs(self, event_date):
         event_sku = getattr(config, 'EVENT_SKU', '') or ''
