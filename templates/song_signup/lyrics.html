@@ -34,6 +34,9 @@
         <div class="center">
             <div id="lyrics-text">
                 {% if lyrics %}
+                    {% if lyrics.is_custom %}
+                    <p><b>These are custom lyrics</b></p>
+                    {% endif %}
                     <h2>{{ lyrics.song_name }}</h2>
                         <h3>{{ lyrics.artist_name }}</h3><br>
                     <pre dir="auto">{{ lyrics.lyrics }}</pre>

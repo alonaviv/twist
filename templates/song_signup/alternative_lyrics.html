@@ -7,8 +7,15 @@
 <div id="lyrics-wrapper">
     <div class="container">   
         <h1> {{ song.song_name }} - {{ song.musical }} </h1>
+        {% if song.custom_lyrics %}
+        <p><b>This song has custom lyrics, so the ones we found are hidden. To see them again, clear the custom lyrics in admin.</b></p>
+        {% endif %}
         {% for lyric in lyrics %}
+        {% if lyric.is_custom %}
+        <br/>{{ lyric.song_name }} | {{ lyric.artist_name }} | Custom lyrics<br/>
+        {% else %}
         <br/><a href = "{% url 'lyrics_by_id' lyric.id%}">{{ lyric.song_name }} | {{ lyric.artist_name }} | {{ lyric.url }} </a><br/>
+        {% endif %}
         {% endfor %}
     </div>
 </div>

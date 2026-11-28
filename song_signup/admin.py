@@ -1,4 +1,5 @@
 from django.contrib import admin, messages
+from django.contrib.admin.widgets import AdminTextareaWidget
 from django.db.models.fields import BLANK_CHOICE_DASH
 from django.urls import reverse
 from django.utils import timezone
@@ -184,8 +185,57 @@ class NotYetPerformedFilter(admin.SimpleListFilter):
             }
 
 
+SAVE_CUSTOM_LYRICS = "Save custom lyrics"
+CLEAR_CUSTOM_LYRICS = "Clear custom lyrics"
+
+
+class CustomLyricsWidget(AdminTextareaWidget):
+    """
+    The custom lyrics box, with buttons under it to save or clear the custom lyrics without scrolling down to the form's
+    own Save. Save is the form's regular Save, so it is also what Enter in any field submits. Clear empties the box in
+    the browser and submits as "save and continue editing", so the server sees it like the box emptied by hand.
+    """
+    def render(self, name, value, attrs=None, renderer=None):
+        return format_html(
+            '{}<div style="margin-top: 8px;">'
+            '<input type="submit" name="_save" value="{}"> '
+            '<input type="submit" name="_continue" value="{}" onclick="this.form.elements[\'{}\'].value = \'\';">'
+            '</div>',
+            super().render(name, value, attrs, renderer), SAVE_CUSTOM_LYRICS, CLEAR_CUSTOM_LYRICS, name
+        )
+
+
+class CustomLyricsAdminMixin:
+    """
+    Custom lyrics on a song's edit page. Saving them counts as choosing the song's default lyrics, so its "Set Default
+    Lyrics" tick turns on. Clearing them leaves the song with no default: the tick turns off and none of the fetched
+    lyrics stays default, since custom lyrics mean the fetched ones weren't good enough.
+    Only a save that changes the custom lyrics box does any of this. Clicking a tick in the song list never does, since
+    those ticks are saved without the box.
+    """
+    def formfield_for_dbfield(self, db_field, request, **kwargs):
+        if db_field.name == 'custom_lyrics':
+            kwargs['widget'] = CustomLyricsWidget
+        return super().formfield_for_dbfield(db_field, request, **kwargs)
+
+    def save_model(self, request, obj, form, change):
+        custom_lyrics_changed = 'custom_lyrics' in form.changed_data
+        if custom_lyrics_changed:
+            obj.default_lyrics = bool(obj.custom_lyrics)
+
+        super().save_model(request, obj, form, change)
+
+        if custom_lyrics_changed and not obj.custom_lyrics:
+            # Custom lyrics were cleared: remove the default mark from all of the song's fetched lyrics
+            obj.lyrics.update(default=False)
+
+
+def lyrics_link(url, song):
+    return format_html('<a href="{}">{}</a>', url, "Custom" if song.custom_lyrics else "Lyrics")
+
+
 @admin.register(GroupSongRequest)
-class GroupSongRequestAdmin(admin.ModelAdmin):
+class GroupSongRequestAdmin(CustomLyricsAdminMixin, admin.ModelAdmin):
     list_display = (
         'display_id', 'lyrics', 'song_name', 'musical', 'suggested_by', 'type', 'default_lyrics', 'found_music',
         'get_request_time', 'get_performance_time'
@@ -225,7 +275,7 @@ class GroupSongRequestAdmin(admin.ModelAdmin):
     get_performance_time.admin_order_field = 'performance_time'
 
     def lyrics(self, obj):
-        return mark_safe(f'<a href="{reverse("group_lyrics", args=(obj.id,))}">Lyrics</a>')
+        return lyrics_link(reverse("group_lyrics", args=(obj.id,)), obj)
 
     lyrics.short_description = "Lyrics"
 
@@ -236,7 +286,7 @@ class GroupSongRequestAdmin(admin.ModelAdmin):
 
 
 @admin.register(SongRequest)
-class SongRequestAdmin(admin.ModelAdmin):
+class SongRequestAdmin(CustomLyricsAdminMixin, admin.ModelAdmin):
     list_display = (
         'display_position', 'get_skipped', 'get_swapped', 'get_peoples_choice_sash', 'lyrics', 'get_singer', 'get_song', 'get_musical', 'get_partners', 'get_notes', 'get_to_alon',
         'default_lyrics', 'found_music', 'allows_filming', 'get_performance_time', 'get_request_time', 'get_initial_signup',
@@ -403,7 +453,7 @@ class SongRequestAdmin(admin.ModelAdmin):
 
 
     def lyrics(self, obj):
-        return mark_safe(f'<a href="{reverse("lyrics", args=(obj.id,))}">Lyrics</a>')
+        return lyrics_link(reverse("lyrics", args=(obj.id,)), obj)
 
     lyrics.short_description = "Lyrics"
 

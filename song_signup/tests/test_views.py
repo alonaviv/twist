@@ -1,5 +1,6 @@
 from urllib.parse import urlparse, parse_qs
 from constance.test import override_config
+from django.forms import MultiWidget
 from django.forms.models import model_to_dict
 from django.http import HttpResponse
 from django.test import TestCase, Client, TransactionTestCase
@@ -11,13 +12,14 @@ from django.core.files import File
 import glob
 import os
 import filecmp
-from song_signup.views import _get_current_song
+from song_signup.admin import SAVE_CUSTOM_LYRICS, CLEAR_CUSTOM_LYRICS
+from song_signup.views import _get_current_song, _sort_lyrics
 
 
 from song_signup.models import (
     Singer, TicketOrder,
     CurrentGroupSong, GroupSongRequest,
-    SongRequest, TriviaQuestion, SING_SKU, ATTN_SKU
+    SongRequest, SongLyrics, TriviaQuestion, SING_SKU, ATTN_SKU
 )
 from song_signup.tests.utils_for_tests import (
     EVENT_SKU,
@@ -1032,6 +1034,7 @@ class TestUpdateSong(SongRequestSerializeTestCase):
         song = user.songs.first()
         song.found_music = True
         song.default_lyrics = True
+        song.custom_lyrics = "Custom words"
         song.save()
 
         singer2, singer3 = create_singers([2, 3])
@@ -1059,6 +1062,7 @@ class TestUpdateSong(SongRequestSerializeTestCase):
         self.assertEqual(song.notes, "Adding notes")
         self.assertFalse(song.found_music)
         self.assertFalse(song.default_lyrics)
+        self.assertEqual(song.custom_lyrics, '')
         self.assertEqual(song.song_name, 'New Song Name')
         self.assertEqual(song.musical, 'New Musical')
         self.assertListEqual(list(song.partners.all()), [singer2, singer3, audience4])
@@ -1320,6 +1324,7 @@ class TestUpdateSong(SongRequestSerializeTestCase):
         song = get_song(1, 1)
         song.found_music = True
         song.default_lyrics = True
+        song.custom_lyrics = "Custom words"
         song.partners.set([singer2, singer3])
         song.save()
 
@@ -1342,6 +1347,7 @@ class TestUpdateSong(SongRequestSerializeTestCase):
 
         self.assertTrue(song.found_music)
         self.assertTrue(song.default_lyrics)
+        self.assertEqual(song.custom_lyrics, "Custom words")
         self.assertEqual(song.id, original_id)
         self.assertEqual(song.song_name, original_song_name)
         self.assertEqual(song.musical, original_musical if same_musical else "New Musical")
@@ -2096,6 +2102,297 @@ class TestHelpers(TestCase):
         curr, is_group_song = _get_current_song()
         self.assertEqual(curr, song2)
         self.assertFalse(is_group_song)
+
+    def test_sort_lyrics_custom_lyrics(self):
+        create_singers(1)
+        [song] = add_songs_to_singers(1, 1)
+        # Two fetched lyrics, one of them chosen as the default
+        not_chosen = SongLyrics.objects.create(song_name=song.song_name, artist_name=song.musical, lyrics="Fetched",
+                                               song_request=song)
+        chosen = SongLyrics.objects.create(song_name="Other", artist_name=song.musical, lyrics="Chosen",
+                                           song_request=song, default=True)
+        # Without custom lyrics: the fetched lyrics in the usual order, the chosen default first
+        self.assertEqual(_sort_lyrics(song), [chosen, not_chosen])
+
+        # With custom lyrics in the song's field: only an unsaved stand-in for them, marked default
+        song.custom_lyrics = "Custom words"
+        song.save()
+        [custom] = _sort_lyrics(song)
+        self.assertTrue(custom.is_custom)
+        self.assertIsNone(custom.id)
+        self.assertEqual(custom.lyrics, "Custom words")
+        self.assertEqual(custom.song_name, song.song_name)
+        self.assertEqual(custom.artist_name, song.musical)
+        self.assertTrue(custom.default)
+
+        # Emptying the field directly gives the same fetched lyrics as before. The admin's Clear also removes their
+        # default, which TestCustomLyricsAdmin covers.
+        song.custom_lyrics = ''
+        song.save()
+        self.assertEqual(_sort_lyrics(song), [chosen, not_chosen])
+
+    def test_lyrics_pages_with_custom_lyrics(self):
+        user = login_singer(self)
+        user.is_superuser = True
+        user.save()
+        create_singers([2])
+        [song] = add_songs_to_singers([2], 1)
+        SongLyrics.objects.create(song_name=song.song_name, artist_name=song.musical, lyrics="Fetched words",
+                                  song_request=song)
+        song.custom_lyrics = "Custom words"
+        song.save()
+
+        response = self.client.get(reverse('lyrics', args=(song.id,)))
+        self.assertContains(response, "Custom words")
+        self.assertNotContains(response, "Fetched words")
+        self.assertNotContains(response, "Make Default")
+        self.assertContains(response, "These are custom lyrics")
+
+        response = self.client.get(reverse('alternative_lyrics', args=(song.id,)))
+        self.assertContains(response, "Custom lyrics")
+        self.assertContains(response, "This song has custom lyrics, so the ones we found are hidden")
+        self.assertNotContains(response, "lyrics_by_id")
+
+        SongRequest.objects.set_spotlight(song)
+        response = self.client.get(reverse('current_lyrics'))
+        self.assertEqual(get_json(response)['lyrics'], "Custom words")
+
+        group_song = add_current_group_song("group", "song").group_song
+        GroupSongRequest.objects.filter(id=group_song.id).update(custom_lyrics="Group custom words")
+
+        response = self.client.get(reverse('group_lyrics', args=(group_song.id,)))
+        self.assertContains(response, "Group custom words")
+        self.assertContains(response, "These are custom lyrics")
+
+        response = self.client.get(reverse('alternative_group_lyrics', args=(group_song.id,)))
+        self.assertContains(response, "Custom lyrics")
+        self.assertContains(response, "This song has custom lyrics, so the ones we found are hidden")
+
+        response = self.client.get(reverse('current_lyrics'))
+        self.assertEqual(get_json(response)['lyrics'], "Group custom words")
+
+    def test_lyrics_pages_without_custom_lyrics(self):
+        user = login_singer(self)
+        user.is_superuser = True
+        user.save()
+        create_singers([2])
+        [song] = add_songs_to_singers([2], 1)
+        fetched = SongLyrics.objects.create(song_name=song.song_name, artist_name=song.musical, lyrics="Fetched words",
+                                            song_request=song)
+
+        response = self.client.get(reverse('lyrics', args=(song.id,)))
+        self.assertContains(response, "Fetched words")
+        self.assertContains(response, "Make Default")
+        self.assertNotContains(response, "custom lyrics")
+
+        response = self.client.get(reverse('alternative_lyrics', args=(song.id,)))
+        self.assertContains(response, reverse('lyrics_by_id', args=(fetched.id,)))
+        self.assertNotContains(response, "custom lyrics")
+
+
+class TestCustomLyricsAdmin(TestCase):
+    """
+    Custom lyrics in the solo song admin. TestGroupSongCustomLyricsAdmin runs the same tests on a group song.
+    """
+    lyrics_url_name = 'lyrics'
+
+    def setUp(self):
+        self.client.force_login(Singer.objects.create_superuser(username='admin', password='admin'))
+        self.song = self.create_song()
+        # Three fetched lyrics for the song, the second of them chosen as its default
+        self.song.lyrics.create(song_name=self.song.song_name, artist_name=self.song.musical, lyrics="First words")
+        self.song.lyrics.create(song_name="Other", artist_name=self.song.musical, lyrics="Chosen words", default=True)
+        self.song.lyrics.create(song_name="Third", artist_name="Someone", lyrics="Third words",
+                                url="https://example.com/third")
+        self.song.default_lyrics = True
+        self.song.save()
+
+    def create_song(self):
+        create_singers([1])
+        [song] = add_songs_to_singers([1], 1)
+        return song
+
+    def fetched_lyrics(self):
+        """
+        Everything stored for each of the song's fetched lyrics, to check a save left them untouched.
+        """
+        return list(self.song.lyrics.order_by('id').values())
+
+    @property
+    def changelist_url(self):
+        return reverse(f'admin:song_signup_{self.song._meta.model_name}_changelist')
+
+    @property
+    def song_list_url(self):
+        """
+        The admin song list, filtered to "All Songs". Its default "Setlist" view only lists songs that have a place in
+        the line, and the songs these tests create have none, so they wouldn't appear there.
+        """
+        return self.changelist_url + '?already_performed=not_scheduled'
+
+    @staticmethod
+    def change_url(song):
+        return reverse(f'admin:song_signup_{song._meta.model_name}_change', args=(song.id,))
+
+    def post_edit_page(self, song, button, **changes):
+        """
+        Submit the song's admin edit page as it is, with the given fields changed, through the given submit button.
+        """
+        form = self.client.get(self.change_url(song)).context['adminform'].form
+        data = {}
+        for name, field in form.fields.items():
+            value = changes.get(name, form[name].value())
+            if isinstance(field.widget, MultiWidget):
+                for i, part in enumerate(field.widget.decompress(value)):
+                    data[f'{name}_{i}'] = '' if part is None else part
+            elif isinstance(value, bool):
+                if value:
+                    data[name] = 'on'
+            elif value is not None:
+                data[name] = value
+        data.update(button)
+        return self.client.post(self.change_url(song), data)
+
+    def test_edit_page_has_the_buttons(self):
+        response = self.client.get(self.change_url(self.song))
+        self.assertContains(response, f'name="_save" value="{SAVE_CUSTOM_LYRICS}"')
+        self.assertContains(response, f'name="_continue" value="{CLEAR_CUSTOM_LYRICS}" '
+                                      f'onclick="this.form.elements[\'custom_lyrics\'].value = \'\';"')
+
+    def test_save_custom_lyrics(self):
+        self.song.default_lyrics = False
+        self.song.save()
+        fetched_before = self.fetched_lyrics()
+
+        response = self.post_edit_page(self.song, {'_save': SAVE_CUSTOM_LYRICS}, custom_lyrics="Custom words")
+        self.assertRedirects(response, self.changelist_url)
+
+        self.song.refresh_from_db()
+        self.assertEqual(self.song.custom_lyrics, "Custom words")
+        self.assertTrue(self.song.default_lyrics)
+        # The fetched lyrics, their text and default mark included, are untouched while the custom lyrics override them
+        self.assertEqual(self.fetched_lyrics(), fetched_before)
+
+    def test_custom_lyrics_from_the_regular_save(self):
+        self.song.default_lyrics = False
+        self.song.save()
+
+        fetched_before = self.fetched_lyrics()
+
+        response = self.post_edit_page(self.song, {'_save': 'Save'}, custom_lyrics="Custom words")
+        self.assertRedirects(response, self.changelist_url)
+        self.song.refresh_from_db()
+        self.assertEqual(self.song.custom_lyrics, "Custom words")
+        self.assertTrue(self.song.default_lyrics)
+        self.assertEqual(self.fetched_lyrics(), fetched_before)
+
+    def test_clear_custom_lyrics(self):
+        self.song.custom_lyrics = "Custom words"
+        self.song.save()
+        fetched_before = self.fetched_lyrics()
+
+        # Clear empties the box in the browser before submitting
+        response = self.post_edit_page(self.song, {'_continue': CLEAR_CUSTOM_LYRICS}, custom_lyrics='')
+        self.assertRedirects(response, self.change_url(self.song))
+
+        self.song.refresh_from_db()
+        self.assertEqual(self.song.custom_lyrics, '')
+        self.assertFalse(self.song.default_lyrics)
+        # The fetched lyrics are all kept as they were, except that none is default any more
+        self.assertEqual(self.fetched_lyrics(), [{**lyric, 'default': False} for lyric in fetched_before])
+
+    def test_emptying_the_box_by_hand_clears(self):
+        self.song.custom_lyrics = "Custom words"
+        self.song.save()
+        fetched_before = self.fetched_lyrics()
+
+        response = self.post_edit_page(self.song, {'_save': 'Save'}, custom_lyrics='')
+        self.assertRedirects(response, self.changelist_url)
+
+        self.song.refresh_from_db()
+        self.assertEqual(self.song.custom_lyrics, '')
+        self.assertFalse(self.song.default_lyrics)
+        # The same as Clear: the fetched lyrics are all kept as they were, except that none is default any more
+        self.assertEqual(self.fetched_lyrics(), [{**lyric, 'default': False} for lyric in fetched_before])
+
+    def test_saves_without_custom_lyrics_are_untouched(self):
+        fetched_before = self.fetched_lyrics()
+
+        # The edit page saved with an empty box keeps the fetched lyrics as they were, and the tick
+        self.post_edit_page(self.song, {'_save': 'Save'}, found_music=True)
+        self.song.refresh_from_db()
+        self.assertTrue(self.song.default_lyrics)
+        self.assertEqual(self.fetched_lyrics(), fetched_before)
+
+        # Clear on an empty box changes nothing either
+        self.post_edit_page(self.song, {'_continue': CLEAR_CUSTOM_LYRICS}, custom_lyrics='')
+        self.song.refresh_from_db()
+        self.assertTrue(self.song.default_lyrics)
+        self.assertEqual(self.fetched_lyrics(), fetched_before)
+
+    def set_list_tick(self, ticked):
+        """
+        Tick or untick the song's "Set Default Lyrics" in the song list and save the list, as Shani does there.
+        """
+        data = {'form-TOTAL_FORMS': '1', 'form-INITIAL_FORMS': '1', 'form-MIN_NUM_FORMS': '0',
+                'form-MAX_NUM_FORMS': '1000', 'form-0-id': str(self.song.id), '_save': 'Save'}
+        if ticked:
+            data['form-0-default_lyrics'] = 'on'
+        response = self.client.post(self.song_list_url, data)
+        self.assertEqual(response.status_code, 302)
+
+    def test_list_tick_and_untick(self):
+        # The list's ticks save without the custom lyrics box, so they only ever change the tick itself
+        for custom_lyrics in ("Custom words", ''):
+            with self.subTest(custom_lyrics=custom_lyrics):
+                self.song.custom_lyrics = custom_lyrics
+                self.song.default_lyrics = True
+                self.song.save()
+                fetched_before = self.fetched_lyrics()
+
+                self.set_list_tick(False)
+                self.song.refresh_from_db()
+                self.assertFalse(self.song.default_lyrics)
+                self.assertEqual(self.song.custom_lyrics, custom_lyrics)
+                self.assertEqual(self.fetched_lyrics(), fetched_before)
+
+                self.set_list_tick(True)
+                self.song.refresh_from_db()
+                self.assertTrue(self.song.default_lyrics)
+                self.assertEqual(self.song.custom_lyrics, custom_lyrics)
+                self.assertEqual(self.fetched_lyrics(), fetched_before)
+
+    def test_list_link_text(self):
+        response = self.client.get(self.song_list_url)
+        self.assertContains(response, f'<a href="{reverse(self.lyrics_url_name, args=(self.song.id,))}">Lyrics</a>', html=True)
+
+        self.song.custom_lyrics = "Custom words"
+        self.song.save()
+        response = self.client.get(self.song_list_url)
+        self.assertContains(response, f'<a href="{reverse(self.lyrics_url_name, args=(self.song.id,))}">Custom</a>', html=True)
+
+
+class TestGroupSongCustomLyricsAdmin(TestCustomLyricsAdmin):
+    """
+    The custom lyrics admin tests on a group song. Every admin save of a group song also re-fetches its lyrics, which
+    deletes and recreates them. That is turned off here, so no real fetch is queued and the tests can compare the
+    fetched lyrics.
+    """
+    lyrics_url_name = 'group_lyrics'
+
+    def setUp(self):
+        get_lyrics = patch('song_signup.tasks.get_lyrics.delay')
+        get_lyrics.start()
+        self.addCleanup(get_lyrics.stop)
+        super().setUp()
+
+    def create_song(self):
+        return GroupSongRequest.objects.create(song_name="Group", musical="Song")
+
+    @property
+    def song_list_url(self):
+        # The group song list shows every group song by default
+        return self.changelist_url
 
 
 class TestAddSongView(TestViews):
