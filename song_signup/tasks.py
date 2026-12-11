@@ -254,7 +254,10 @@ class AllMusicalsParser(LyricsWebsiteParser):
 
     def get_url(self, url: str) -> requests.Response:
         # AllMusicals is using a cert that is not always trusted
-        return requests.get(url, headers={"User-Agent": USER_AGENT}, verify=False)
+        response = requests.get(url, headers={"User-Agent": USER_AGENT}, verify=False)
+        # The pages are UTF-8 but the Content-Type header names no charset, which requests reads as ISO-8859-1
+        response.encoding = "utf-8"
+        return response
 
     def parse_lyrics(self, soup: bs4.BeautifulSoup) -> LyricsResult:
         page_title = soup.find("title").text
